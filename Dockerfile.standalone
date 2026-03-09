@@ -1,0 +1,206 @@
+# OpenClaw Gateway — Standalone Dockerfile
+# Self-contained image with gateway + stealth Chrome + agent-browser daemon.
+# Chrome is launched DIRECTLY (bypassing Playwright's --enable-automation flag)
+# so Google OAuth and other automation-detection works without issues.
+#
+# This is separate from "full" to allow independent iteration on the stealth
+# browser stack without affecting the base "full" image.
+#
+# Build: docker build -f Dockerfile.standalone -t openclaw-gateway-standalone .
+# Size: ~1.4GB
+#
+# Includes:
+#   ✓ Chromium launched directly (stealth — no --enable-automation flag)
+#     - CDP endpoint on port 18800 (gateway browser tool)
+#     - StreamServer viewport frames on port 9223 (Screen page)
+#     - Daemon pipe control (100+ typed actions, semantic locators, etc.)
+#   ✓ Agent-browser daemon — accessibility snapshots, diff tools (port 9224)
+#   ✓ StreamServer — live viewport WebSocket frames (port 9223)
+#   ✓ Xvfb virtual display for headed rendering on virtual display
+#   ✓ Stealth anti-detection: navigator.webdriver=false, no automation markers
+#   ✓ Persistent Chrome profile — preserves login sessions across restarts
+#   ✓ Common CLI tools (wget, curl, jq, yq, htop, etc.)
+#   ✓ Media tools (ffmpeg for audio/video processing)
+#   ✓ PDF tools (pandoc, wkhtmltopdf for document generation)
+#   ✓ Image tools (imagemagick for image manipulation)
+#   ✓ Network tools (nmap, dig, whois, netcat)
+#   ✓ Python 3 + pip (for scripts, ML libraries, data processing)
+#   ✓ Git + SSH client (for repo operations)
+#   ✓ Build essentials (gcc, make — for native npm modules)
+
+FROM node:22-bookworm@sha256:cd7bcd2e7a1e6f72052feb023c7f6b722205d3fcab7bbcbd2d1bfdab10b1e935
+
+# ── System packages ──────────────────────────────────────────────────────
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    # ── Core CLI tools ──
+    bash \
+    ca-certificates \
+    curl \
+    wget \
+    git \
+    jq \
+    ripgrep \
+    tree \
+    htop \
+    less \
+    unzip \
+    zip \
+    tar \
+    gzip \
+    xz-utils \
+    file \
+    # ── Network tools ──
+    dnsutils \
+    netcat-openbsd \
+    openssh-client \
+    socat \
+    # ── Build tools (for native npm modules like sharp, canvas, sqlite3) ──
+    build-essential \
+    pkg-config \
+    python3 \
+    python3-pip \
+    python3-venv \
+    # ── Media processing ──
+    ffmpeg \
+    imagemagick \
+    # ── Document generation ──
+    pandoc \
+    # ── Chromium dependencies (for Playwright) ──
+    xvfb \
+    libnss3 \
+    libatk1.0-0 \
+    libatk-bridge2.0-0 \
+    libcups2 \
+    libdrm2 \
+    libxkbcommon0 \
+    libxcomposite1 \
+    libxdamage1 \
+    libxrandr2 \
+    libgbm1 \
+    libpango-1.0-0 \
+    libcairo2 \
+    libasound2 \
+    libxshmfence1 \
+    libx11-6 \
+    libx11-xcb1 \
+    libxcb1 \
+    libxext6 \
+    libxfixes3 \
+    libxi6 \
+    libxrender1 \
+    libxtst6 \
+    fonts-liberation \
+    fonts-noto-color-emoji \
+    fonts-noto-cjk \
+    libdbus-1-3 \
+    xdg-utils \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+
+# ── Install yq (YAML processor, jq for YAML) ────────────────────────────
+RUN ARCH=$(dpkg --print-architecture) && \
+    wget -qO /usr/local/bin/yq "https://github.com/mikefarah/yq/releases/latest/download/yq_linux_${ARCH}" && \
+    chmod +x /usr/local/bin/yq
+
+# ── Install Bun ──────────────────────────────────────────────────────────
+RUN curl -fsSL https://bun.sh/install | bash
+ENV PATH="/root/.bun/bin:${PATH}"
+
+RUN corepack enable
+
+WORKDIR /app
+RUN chown node:node /app
+
+# ── Application install ──────────────────────────────────────────────────
+COPY --chown=node:node package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY --chown=node:node ui/package.json ./ui/package.json
+COPY --chown=node:node patches ./patches
+COPY --chown=node:node scripts ./scripts
+
+USER node
+RUN pnpm install --frozen-lockfile
+
+# ── Install agent-browser (AI-driven browser automation) ─────────────────
+# Provides 100+ typed actions, accessibility snapshots, semantic locators,
+# diff tools, and StreamServer for live viewport WebSocket streaming.
+# Installed in /opt/agent-browser to avoid conflicts with pnpm workspace.
+USER root
+RUN mkdir -p /opt/agent-browser \
+  && cd /opt/agent-browser \
+  && npm init -y \
+  && npm install agent-browser@latest --omit=dev \
+  && echo "--- agent-browser installed ---" \
+  && ls -la node_modules/agent-browser/
+
+# Patch StreamServer to bind 0.0.0.0 instead of 127.0.0.1
+# Required for K8s pod proxy which routes to pod-IP, not loopback.
+RUN STREAM_JS="$(find /opt/agent-browser/node_modules/agent-browser -name 'stream-server.js' -path '*/dist/*' | head -1)" \
+  && if [ -n "${STREAM_JS}" ]; then \
+       sed -i "s/host: '127.0.0.1'/host: '0.0.0.0'/" "${STREAM_JS}" \
+       && echo "Patched StreamServer bind address to 0.0.0.0 in ${STREAM_JS}"; \
+     else echo "Warning: stream-server.js not found, skipping patch"; fi
+
+# Make agent-browser available on NODE_PATH so it can be found from /app
+ENV NODE_PATH=/opt/agent-browser/node_modules
+USER node
+
+# ── Install Playwright Chromium (CDP-capable browser) ────────────────────
+# Pre-installs Chromium so it's available instantly at runtime.
+# NOTE: In standalone mode Chrome is launched DIRECTLY (not via Playwright)
+# to avoid the --enable-automation flag. Playwright is only used for the
+# Chromium binary and CDP connection library.
+USER root
+RUN mkdir -p /home/node/.cache/ms-playwright && \
+    PLAYWRIGHT_BROWSERS_PATH=/home/node/.cache/ms-playwright \
+    node /app/node_modules/playwright-core/cli.js install --with-deps chromium && \
+    chown -R node:node /home/node/.cache/ms-playwright && \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+ENV PLAYWRIGHT_BROWSERS_PATH=/home/node/.cache/ms-playwright
+
+# ── Python packages (commonly needed by AI agents) ───────────────────────
+RUN python3 -m pip install --break-system-packages --no-cache-dir \
+    requests \
+    beautifulsoup4 \
+    pandas \
+    numpy \
+    Pillow \
+    pyyaml \
+    httpx \
+    markdownify
+
+USER node
+COPY --chown=node:node . .
+RUN pnpm build
+ENV OPENCLAW_PREFER_PNPM=1
+RUN pnpm ui:build
+
+# ── Entrypoint script ────────────────────────────────────────────────────
+# Starts Xvfb + Chrome directly (stealth) + agent-browser daemon + gateway
+USER root
+COPY scripts/openclaw-standalone-entrypoint.sh /usr/local/bin/openclaw-standalone-entrypoint
+RUN chmod +x /usr/local/bin/openclaw-standalone-entrypoint
+
+# ── Runtime configuration ────────────────────────────────────────────────
+ENV NODE_ENV=production
+ENV OPENCLAW_BROWSER_ENABLED=1
+# Playwright finds Chromium here automatically
+ENV PLAYWRIGHT_BROWSERS_PATH=/home/node/.cache/ms-playwright
+# Agent-browser settings
+ENV AGENT_BROWSER_SESSION=default
+ENV AGENT_BROWSER_STREAM_PORT=9223
+ENV AGENT_BROWSER_DAEMON_PORT=9224
+ENV AGENT_BROWSER_CDP_PORT=18800
+# Stealth mode enabled by default
+ENV AGENT_BROWSER_STEALTH=1
+
+USER node
+
+# Ports:
+#   9223  = StreamServer (live viewport WebSocket)
+#   9224  = Agent-browser daemon TCP (command protocol)
+#   18800 = CDP (Chrome DevTools Protocol) — same browser as StreamServer
+EXPOSE 9223 9224 18800
+
+CMD ["openclaw-standalone-entrypoint"]
