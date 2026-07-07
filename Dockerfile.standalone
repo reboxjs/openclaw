@@ -1,0 +1,43 @@
+# OpenClaw Gateway — Standalone variant
+# Layers on the full image and adds real Google Chrome Stable + stealth mode.
+# Chrome is launched DIRECTLY (bypassing Playwright's --enable-automation
+# flag) so Google OAuth and other automation-detection login flows work.
+# A persistent Chrome profile preserves login sessions across restarts.
+#
+# Build: docker build -f Dockerfile.standalone --build-arg BASE_IMAGE=... -t openclaw:latest-standalone .
+#
+# On top of full:
+#   ✓ Google Chrome Stable (real Chrome — passes Google OAuth fingerprinting)
+#   ✓ AGENT_BROWSER_STEALTH=1 (stealth CDP script injection)
+#   ✓ Standalone entrypoint: direct Chrome launch + CDP stealth injection
+
+ARG BASE_IMAGE=gcr.io/stack-test-186501/openclaw:latest-full
+FROM ${BASE_IMAGE}
+
+USER root
+ENV DEBIAN_FRONTEND=noninteractive
+
+# ── Real Google Chrome Stable (preferred over Playwright Chromium) ───────
+# Google fingerprints Playwright's Chromium build and blocks OAuth; real
+# Chrome has a recognized stable version and passes detection.
+RUN wget -qO /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends /tmp/chrome.deb && \
+    rm -f /tmp/chrome.deb && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* && \
+    echo "Google Chrome Stable installed:" && \
+    google-chrome --version
+
+# ── Entrypoint (Xvfb + direct Chrome launch + stealth + gateway) ─────────
+COPY scripts/openclaw-standalone-entrypoint.sh /usr/local/bin/openclaw-standalone-entrypoint
+RUN chmod +x /usr/local/bin/openclaw-standalone-entrypoint
+
+# Stealth mode enabled by default
+ENV AGENT_BROWSER_STEALTH=1
+
+USER node
+
+EXPOSE 9223 9224 18800
+
+CMD ["openclaw-standalone-entrypoint"]

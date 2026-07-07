@@ -1,0 +1,41 @@
+# OpenClaw Gateway — Relay variant
+# Layers on the standalone image and enables the Chrome Extension Relay so a
+# user's LOCAL Chrome browser (already logged into Gmail etc.) can be bridged
+# into the container via the MV3 relay extension.
+#
+# Two browser profiles:
+#   1. "openclaw" — managed stealth Chrome inside the container (standalone stack)
+#   2. "chrome"   — Chrome Extension Relay (default): the user's local browser
+#
+# Relay connectivity (both supported):
+#   - Native gateway pairing: wss://<gateway>/browser/extension#<secret>
+#     (upstream #101127 — rides the normal gateway port 18789)
+#   - Legacy dedicated relay port 18792: enabled via OPENCLAW_RELAY_BIND_HOST=0.0.0.0
+#     (env-gated source patch in extensions/browser extension-relay/relay-server.ts)
+#
+# Build: docker build -f Dockerfile.relay --build-arg BASE_IMAGE=... -t openclaw:latest-relay .
+
+ARG BASE_IMAGE=gcr.io/stack-test-186501/openclaw:latest-standalone
+FROM ${BASE_IMAGE}
+
+USER root
+
+# ── Entrypoint (standalone stack + relay-enabled gateway config) ─────────
+COPY scripts/openclaw-relay-entrypoint.sh /usr/local/bin/openclaw-relay-entrypoint
+RUN chmod +x /usr/local/bin/openclaw-relay-entrypoint
+
+# Default browser profile is the extension relay ("chrome")
+ENV OPENCLAW_BROWSER_DEFAULT_PROFILE=chrome
+# Bind the dedicated extension relay server on all interfaces (K8s ingress)
+ENV OPENCLAW_RELAY_BIND_HOST=0.0.0.0
+
+USER node
+
+# Ports:
+#   9223  = StreamServer   9224 = agent-browser daemon   18800 = CDP
+#   18789 = gateway (also serves native extension pairing at /browser/extension)
+#   18791 = browser control server
+#   18792 = Chrome Extension Relay (legacy dedicated port)
+EXPOSE 9223 9224 18789 18791 18792 18800
+
+CMD ["openclaw-relay-entrypoint"]

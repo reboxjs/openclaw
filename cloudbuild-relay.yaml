@@ -1,0 +1,29 @@
+# Relay variant — layers the Chrome Extension Relay config on the standalone image.
+# Requires the standalone image (cloudbuild-standalone.yaml) to be pushed first.
+#
+# Usage:
+#   gcloud builds submit --config cloudbuild-relay.yaml --timeout=1800s .
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    env:
+      - 'DOCKER_BUILDKIT=1'
+    args:
+      - 'build'
+      - '--build-arg'
+      - 'BASE_IMAGE=gcr.io/stack-test-186501/openclaw:${_VERSION}-standalone'
+      - '-f'
+      - 'Dockerfile.relay'
+      - '-t'
+      - 'gcr.io/stack-test-186501/openclaw:latest-relay'
+      - '-t'
+      - 'gcr.io/stack-test-186501/openclaw:${_VERSION}-relay'
+      - '.'
+images:
+  - 'gcr.io/stack-test-186501/openclaw:latest-relay'
+  - 'gcr.io/stack-test-186501/openclaw:${_VERSION}-relay'
+substitutions:
+  _VERSION: '2026.6.11'
+timeout: 1800s
+options:
+  machineType: 'E2_HIGHCPU_8'
+  diskSizeGb: 100

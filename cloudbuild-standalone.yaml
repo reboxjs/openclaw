@@ -1,0 +1,29 @@
+# Standalone variant — layers real Google Chrome + stealth on the full image.
+# Requires the full image (cloudbuild-full.yaml) to be pushed first.
+#
+# Usage:
+#   gcloud builds submit --config cloudbuild-standalone.yaml --timeout=1800s .
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    env:
+      - 'DOCKER_BUILDKIT=1'
+    args:
+      - 'build'
+      - '--build-arg'
+      - 'BASE_IMAGE=gcr.io/stack-test-186501/openclaw:${_VERSION}-full'
+      - '-f'
+      - 'Dockerfile.standalone'
+      - '-t'
+      - 'gcr.io/stack-test-186501/openclaw:latest-standalone'
+      - '-t'
+      - 'gcr.io/stack-test-186501/openclaw:${_VERSION}-standalone'
+      - '.'
+images:
+  - 'gcr.io/stack-test-186501/openclaw:latest-standalone'
+  - 'gcr.io/stack-test-186501/openclaw:${_VERSION}-standalone'
+substitutions:
+  _VERSION: '2026.6.11'
+timeout: 1800s
+options:
+  machineType: 'E2_HIGHCPU_8'
+  diskSizeGb: 100

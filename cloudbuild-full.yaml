@@ -1,0 +1,29 @@
+# Full variant — layers agent-browser + tooling on the base gateway image.
+# Requires the base image (cloudbuild-gateway.yaml) to be pushed first.
+#
+# Usage:
+#   gcloud builds submit --config cloudbuild-full.yaml --timeout=1800s .
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    env:
+      - 'DOCKER_BUILDKIT=1'
+    args:
+      - 'build'
+      - '--build-arg'
+      - 'BASE_IMAGE=gcr.io/stack-test-186501/openclaw:${_VERSION}'
+      - '-f'
+      - 'Dockerfile.full'
+      - '-t'
+      - 'gcr.io/stack-test-186501/openclaw:latest-full'
+      - '-t'
+      - 'gcr.io/stack-test-186501/openclaw:${_VERSION}-full'
+      - '.'
+images:
+  - 'gcr.io/stack-test-186501/openclaw:latest-full'
+  - 'gcr.io/stack-test-186501/openclaw:${_VERSION}-full'
+substitutions:
+  _VERSION: '2026.6.11'
+timeout: 1800s
+options:
+  machineType: 'E2_HIGHCPU_8'
+  diskSizeGb: 100

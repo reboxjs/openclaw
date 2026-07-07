@@ -1,0 +1,37 @@
+# Base OpenClaw gateway image (slim variant).
+# Built from the upstream multi-stage Dockerfile with:
+#   - OPENCLAW_INSTALL_BROWSER=1  → Playwright Chromium + Xvfb in the runtime image
+#   - OPENCLAW_EXTENSIONS=browser → install the browser plugin's dependencies
+#     (required since the browser tool moved to extensions/browser)
+#
+# Tags: latest + ${_VERSION} (e.g. 2026.6.11). The full/standalone/relay
+# variants layer on top of the ${_VERSION} tag — build this one first.
+#
+# Usage:
+#   gcloud builds submit --config cloudbuild-gateway.yaml --timeout=3600s .
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    env:
+      - 'DOCKER_BUILDKIT=1'
+    args:
+      - 'build'
+      - '--build-arg'
+      - 'OPENCLAW_INSTALL_BROWSER=1'
+      - '--build-arg'
+      - 'OPENCLAW_EXTENSIONS=browser'
+      - '-f'
+      - 'Dockerfile'
+      - '-t'
+      - 'gcr.io/stack-test-186501/openclaw:latest'
+      - '-t'
+      - 'gcr.io/stack-test-186501/openclaw:${_VERSION}'
+      - '.'
+images:
+  - 'gcr.io/stack-test-186501/openclaw:latest'
+  - 'gcr.io/stack-test-186501/openclaw:${_VERSION}'
+substitutions:
+  _VERSION: '2026.6.11'
+timeout: 3600s
+options:
+  machineType: 'E2_HIGHCPU_32'
+  diskSizeGb: 100

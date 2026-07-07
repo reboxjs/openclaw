@@ -1,0 +1,116 @@
+# OpenClaw Gateway — Full variant
+# Layers on the base gateway image (built by cloudbuild-gateway.yaml with
+# OPENCLAW_INSTALL_BROWSER=1 + OPENCLAW_EXTENSIONS=browser), adding the
+# agent-browser daemon/StreamServer and common CLI/media/doc/python tooling.
+#
+# The base image already contains: the built gateway at /app, Playwright
+# Chromium at /home/node/.cache/ms-playwright, Xvfb, tini, curl, git.
+#
+# Build: docker build -f Dockerfile.full --build-arg BASE_IMAGE=... -t openclaw:latest-full .
+# Size: ~1.4GB
+#
+# Includes on top of base:
+#   ✓ Agent-browser daemon — 100+ typed actions, accessibility snapshots (port 9224)
+#   ✓ StreamServer — live viewport WebSocket frames for the Screen page (port 9223)
+#   ✓ Common CLI tools (wget, jq, yq, ripgrep, htop, socat, netcat, …)
+#   ✓ Media tools (ffmpeg, imagemagick)
+#   ✓ Document tools (pandoc)
+#   ✓ Python 3 + pip + common libraries (requests, pandas, numpy, Pillow, …)
+#   ✓ Build essentials (gcc, make — for native npm modules)
+
+ARG BASE_IMAGE=gcr.io/stack-test-186501/openclaw:latest
+FROM ${BASE_IMAGE}
+
+USER root
+ENV DEBIAN_FRONTEND=noninteractive
+
+# ── System packages ──────────────────────────────────────────────────────
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash \
+    wget \
+    jq \
+    ripgrep \
+    tree \
+    htop \
+    less \
+    unzip \
+    zip \
+    xz-utils \
+    file \
+    dnsutils \
+    netcat-openbsd \
+    openssh-client \
+    socat \
+    build-essential \
+    pkg-config \
+    python3 \
+    python3-pip \
+    python3-venv \
+    ffmpeg \
+    imagemagick \
+    pandoc \
+    fonts-liberation \
+    fonts-noto-color-emoji \
+    fonts-noto-cjk \
+    xdg-utils \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+
+# ── Install yq (YAML processor) ──────────────────────────────────────────
+RUN ARCH=$(dpkg --print-architecture) && \
+    wget -qO /usr/local/bin/yq "https://github.com/mikefarah/yq/releases/latest/download/yq_linux_${ARCH}" && \
+    chmod +x /usr/local/bin/yq
+
+# ── Install agent-browser (AI-driven browser automation) ─────────────────
+# Provides typed actions, accessibility snapshots, semantic locators, diff
+# tools, and StreamServer for live viewport WebSocket streaming.
+# Installed in /opt/agent-browser to avoid conflicts with the app tree.
+RUN mkdir -p /opt/agent-browser \
+  && cd /opt/agent-browser \
+  && npm init -y \
+  && npm install agent-browser@latest --omit=dev \
+  && echo "--- agent-browser installed ---" \
+  && ls -la node_modules/agent-browser/
+
+# Patch StreamServer to bind 0.0.0.0 instead of 127.0.0.1
+# Required for K8s pod proxy which routes to pod-IP, not loopback.
+RUN STREAM_JS="$(find /opt/agent-browser/node_modules/agent-browser -name 'stream-server.js' -path '*/dist/*' | head -1)" \
+  && if [ -n "${STREAM_JS}" ]; then \
+       sed -i "s/host: '127.0.0.1'/host: '0.0.0.0'/" "${STREAM_JS}" \
+       && echo "Patched StreamServer bind address to 0.0.0.0 in ${STREAM_JS}"; \
+     else echo "Warning: stream-server.js not found, skipping patch"; fi
+
+# Make agent-browser available on NODE_PATH so it can be found from /app
+ENV NODE_PATH=/opt/agent-browser/node_modules
+
+# ── Python packages (commonly needed by AI agents) ───────────────────────
+RUN python3 -m pip install --break-system-packages --no-cache-dir \
+    requests \
+    beautifulsoup4 \
+    pandas \
+    numpy \
+    Pillow \
+    pyyaml \
+    httpx \
+    markdownify
+
+# ── Entrypoint script (starts Xvfb + Chrome + agent-browser + gateway) ───
+COPY scripts/openclaw-full-entrypoint.sh /usr/local/bin/openclaw-full-entrypoint
+RUN chmod +x /usr/local/bin/openclaw-full-entrypoint
+
+# ── Runtime configuration ────────────────────────────────────────────────
+ENV OPENCLAW_BROWSER_ENABLED=1
+ENV AGENT_BROWSER_SESSION=default
+ENV AGENT_BROWSER_STREAM_PORT=9223
+ENV AGENT_BROWSER_DAEMON_PORT=9224
+ENV AGENT_BROWSER_CDP_PORT=18800
+
+USER node
+
+# Ports:
+#   9223  = StreamServer (live viewport WebSocket)
+#   9224  = Agent-browser daemon TCP (command protocol)
+#   18800 = CDP (Chrome DevTools Protocol)
+EXPOSE 9223 9224 18800
+
+CMD ["openclaw-full-entrypoint"]

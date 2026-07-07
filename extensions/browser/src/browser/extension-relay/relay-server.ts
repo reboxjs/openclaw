@@ -98,6 +98,11 @@ export function isAllowedExtensionOrigin(req: IncomingMessage): boolean {
 
 /** Reject DNS-rebinding style requests that reach loopback with a foreign Host. */
 function hasLoopbackHostHeader(req: IncomingMessage): boolean {
+  // OPENCLAW_RELAY_BIND_HOST opts the relay into non-loopback exposure (K8s pod
+  // behind an authenticated ingress); the Host header is then never loopback.
+  if (process.env.OPENCLAW_RELAY_BIND_HOST) {
+    return true;
+  }
   const host = firstHeader(req.headers.host);
   if (!host) {
     return true;
@@ -200,7 +205,9 @@ export async function startExtensionRelayServer(params: {
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(params.port, "127.0.0.1", () => resolve());
+    server.listen(params.port, process.env.OPENCLAW_RELAY_BIND_HOST || "127.0.0.1", () =>
+      resolve(),
+    );
   });
 
   const resolvedPort = () => {
